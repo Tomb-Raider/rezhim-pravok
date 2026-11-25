@@ -1731,6 +1731,8 @@
     html:not([data-pv-off]) [data-pv-flash]{animation:pvflash 1.1s ease-out}
     html:not([data-pv-off]) [data-pv-del]{opacity:.28!important;outline:1px dashed #E5484D!important;outline-offset:2px}
     html[data-pv-off] [data-pv-del]{display:none!important}
+    /* Открыт список правок: страница уже на ширину панели, панель её не перекрывает (25.11.2026) */
+    html[data-pv-list]{padding-right:min(400px,100vw)!important;box-sizing:border-box!important}
     html[data-pv-dragging],html[data-pv-dragging] *{cursor:grabbing!important;user-select:none!important;-webkit-user-select:none!important}
     @keyframes pvflash{0%,100%{box-shadow:0 0 0 0 rgba(33,160,56,0)}18%{box-shadow:0 0 0 10px rgba(33,160,56,.32)}}
   `;
@@ -2085,6 +2087,9 @@
     $('save').addEventListener('click', saveClick);
     $('file').addEventListener('click', download);
     $('list').addEventListener('click', () => { ui.side.classList.toggle('on'); render(); });
+    // Список открыт: у страницы метка data-pv-list, по ней она сужается и не уходит под панель (25.11.2026)
+    new MutationObserver(() => { if (ui.side.classList.contains('on')) document.documentElement.dataset.pvList = '1'; else delete document.documentElement.dataset.pvList; })
+      .observe(ui.side, { attributes: true, attributeFilter: ['class'] });
     $('hide').addEventListener('click', () => ui.side.classList.remove('on'));
     $('helpBtn').addEventListener('click', () => {
       const on = !ui.help.classList.contains('on');
@@ -2206,6 +2211,7 @@
     }
     delete document.documentElement.dataset.pvOff;
     delete document.documentElement.dataset.pvDragging;
+    delete document.documentElement.dataset.pvList;
     for (const el of SHOWN.splice(0)) {
       for (const [k, v, pr] of el._pvShown) { if (v) el.style.setProperty(k, v, pr); else el.style.removeProperty(k); }
       delete el._pvShown;
