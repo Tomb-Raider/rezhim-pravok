@@ -58,22 +58,31 @@
   const me = document.currentScript;
   const auto = !!(me && me.dataset.auto);
   if (!auto && !/[?&#]pravki\b/.test(location.search + location.hash)) return;
+  // Storybook показывает компонент во вложенной рамке (iframe.html), а закладку нажимают на внешней странице
+  // со списком историй. Там режим не ставим, а ставим его в рамку, к самому компоненту
+  if (window.top === window && sbBridge()) return;
   // Во фрейме молчим: панель правок одна, у страницы верхнего уровня.
-  // Исключение: просмотр на ширине телефона, там правки только показываем.
+  // Исключения: просмотр на ширине телефона, там правки только показываем, и рамка Storybook.
   const PREVIEW = window.top !== window && /pravki-preview/.test(location.hash);
-  if (window.top !== window && !PREVIEW) return;
+  const FRAME = window.top !== window && !PREVIEW && !!(me && me.dataset.frame === 'storybook');
+  if (window.top !== window && !PREVIEW && !FRAME) return;
+  // История Storybook: в его рамке или во фрейме «Телефон» из неё. У каждой истории свои правки
+  const SB = FRAME || !!(PREVIEW && me && me.dataset.sb);
+  const SB_ID = SB ? new URLSearchParams(location.search).get('id') || '' : '';
   window.__pravki = { loading: true };
   const LATE = document.readyState === 'complete';
   // Вышли из режима крестиком на панели: больше ничего не делаем и не пишем в хранилище
   let EXITED = false;
 
   const CFG = Object.assign({ sources: {}, pages: {}, skip: [] }, window.PRAVKI_CONFIG || {});
+  if (SB && !CFG.name) CFG.name = 'Storybook ' + location.host;
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const CMD = MAC ? 'Cmd' : 'Ctrl';
 
   /* ---------- страница и хранилище ---------- */
 
   const PAGE = (() => {
+    if (SB_ID) return 'iframe.html?id=' + SB_ID;
     let p = decodeURIComponent(location.pathname).replace(/^\/+/, '');
     if (location.protocol === 'file:') p = p.split('/').pop();
     const base = (CFG.base || '').replace(/^\/+/, '');
@@ -98,7 +107,7 @@
   }
   let store = load();
   const page = () => {
-    if (!store.pages[PAGE]) store.pages[PAGE] = { title: document.title, recs: {} };
+    if (!store.pages[PAGE]) store.pages[PAGE] = { title: (SB && PG.name) || document.title, recs: {} };
     return store.pages[PAGE];
   };
   const recs = () => page().recs;
@@ -1977,7 +1986,8 @@
           '<button class="full" id="gridBtn" title="Клетка или колонки, края встают по ним">' + ICON('grid') + '<span class="lb">Сетка</span></button>' +
           '<button class="full" id="phoneBtn" title="Страница с правками шириной 390 px">' + ICON('phone') + '<span class="lb">Телефон</span></button>' +
           '<button class="full" id="list">' + ICON('list') + '<span class="lb">Список</span></button>' +
-          '<button class="full" id="save" title="Скачать этот же файл, где уже стоят сдвиги, размеры и новый текст. ' +
+          // В Storybook страницу собирает код компонента, готовый файл скачивать нечего
+          '<button class="full" id="save"' + (SB ? ' style="display:none"' : '') + ' title="Скачать этот же файл, где уже стоят сдвиги, размеры и новый текст. ' +
             'Замечания словами в него не попадут, их отдайте ИИ">' + ICON('down') + '<span class="lb">Скачать с правками</span></button>' +
           '<input type="file" id="pick" accept=".html,.htm,text/html" multiple hidden>' +
           '<button class="go full" id="copy">Скопировать правки</button>' +
@@ -2161,7 +2171,7 @@
     });
     ui.pages.addEventListener('change', () => {
       const p = ui.pages.value;
-      if (p && p !== PAGE) location.href = pageURL(p);
+      if (p && p !== PAGE) goPage(p);
     });
     bindResize();
   }
@@ -2375,7 +2385,7 @@
         b.innerHTML = '<span></span><b></b>';
         b.firstChild.textContent = (CFG.pages[p] || {}).name || p;
         b.lastChild.textContent = liveRecs(p).length;
-        b.addEventListener('click', () => { location.href = pageURL(p); });
+        b.addEventListener('click', () => goPage(p));
         box.appendChild(b);
       }
     }
@@ -3175,6 +3185,7 @@
           const sc = d.createElement('script');
           sc.src = me.src;
           sc.dataset.auto = '1';
+          if (SB) sc.dataset.sb = '1';
           d.documentElement.appendChild(sc);
         }
       } catch {
@@ -3494,12 +3505,14 @@
       return;
     }
     if (CFG.freeze) freeze();
+    if (SB) sbNames();
     mountUI();
     if (CFG.reveal) reveal();
     index();
     restore();
     loadHist();
     bind();
+    if (SB) sbWatch();
     render();
     paintHist();
     loadPages().then(render);
@@ -3570,8 +3583,109 @@
     window.__pravki = { preview: true };
   }
 
+  /* ---------- Storybook ---------- */
+
+  /* Внешняя страница Storybook: слева список историй, в рамке #storybook-preview-iframe сам компонент.
+     Режим ставим в рамку, а отсюда только следим. Storybook перезагрузил рамку: ставим режим заново.
+     Выбрали другую историю: перезагружаем рамку, и режим встаёт на новую, у неё свои правки.
+     Вышли крестиком: уходим и отсюда. Правки для ИИ отдаёт тот же window.__pravki.text() */
+  function sbBridge() {
+    const f = document.getElementById('storybook-preview-iframe');
+    if (!f || !me || !me.src) return false;
+    try { void f.contentWindow.document; } catch { return false; }
+    const inner = () => { try { return f.contentWindow.__pravki || null; } catch { return null; } };
+    const story = () => { try { return new URLSearchParams(f.contentWindow.location.search).get('id') || ''; } catch { return ''; } };
+    let doc = null, id = '', seen = false;
+    const put = () => {
+      let d;
+      try { d = f.contentDocument; } catch { return; }
+      if (!d || !d.documentElement || d === doc || d.URL === 'about:blank') return;
+      doc = d; id = story(); seen = false;
+      if (inner()) return;
+      const s = d.createElement('script');
+      s.src = me.src;
+      s.dataset.auto = '1';
+      s.dataset.frame = 'storybook';
+      d.documentElement.appendChild(s);
+    };
+    const bridge = window.__pravki = { storybook: true };
+    for (const k of ['text', 'count', 'data', 'clear', 'drop', 'files', 'undo', 'redo', 'reindex', 'save']) {
+      bridge[k] = (...a) => { const p = inner(); return p && typeof p[k] === 'function' ? p[k](...a) : undefined; };
+    }
+    f.addEventListener('load', put);
+    put();
+    const tick = setInterval(() => {
+      let d;
+      try { d = f.contentDocument; } catch { return; }
+      if (d !== doc) { put(); return; }
+      const p = inner();
+      if (p) seen = true;
+      else if (seen) {
+        clearInterval(tick);
+        f.removeEventListener('load', put);
+        delete window.__pravki;
+        return;
+      }
+      const now = story();
+      if (p && !p.loading && now && now !== id) {
+        id = now;
+        try { f.contentWindow.location.reload(); } catch {}
+      }
+    }, 500);
+    return true;
+  }
+
+  function sbEntries() {
+    try { return window.__STORYBOOK_PREVIEW__.storyStoreValue.storyIndex.entries || {}; } catch { return {}; }
+  }
+
+  // Название и файл истории для выгрузки: «═══ iframe.html?id=… · Кнопки / Button · Основная» и «собирается: …stories.tsx»
+  function sbNames() {
+    const all = sbEntries();
+    for (const p of new Set([PAGE, ...Object.keys(store.pages)])) {
+      const m = /^iframe\.html\?id=(.+)$/.exec(p), e = m && all[m[1]];
+      if (!e) continue;
+      const pc = p === PAGE ? PG : (CFG.pages[p] || {});
+      if (!pc.name) pc.name = String(e.title || '').split('/').join(' / ') + ' · ' + e.name;
+      if (!pc.src && e.importPath) pc.src = e.importPath;
+      CFG.pages[p] = pc;
+    }
+  }
+
+  // Другая страница из списка правок. В Storybook это другая история: её выбирает внешняя страница,
+  // иначе список историй слева останется на старой
+  function goPage(p) {
+    const m = SB && /^iframe\.html\?id=(.+)$/.exec(p);
+    const ch = window.__STORYBOOK_ADDONS_CHANNEL__;
+    if (m && ch && typeof ch.emit === 'function') { ch.emit('selectStory', { storyId: m[1] }); return; }
+    location.href = pageURL(p);
+  }
+
+  // Storybook перерисовал историю (поменяли настройки в Controls, обновился файл истории): заново раскладываем блоки
+  function sbWatch() {
+    const ch = window.__STORYBOOK_ADDONS_CHANNEL__;
+    if (!ch || typeof ch.on !== 'function') return;
+    let t = 0;
+    const again = () => {
+      clearTimeout(t);
+      t = setTimeout(() => { if (!EXITED && !HIDDEN && !drag && !editingEl()) { index(); restore(); render(); } }, 300);
+    };
+    ch.on('storyRendered', again);
+    ch.on('docsRendered', again);
+  }
+
+  // Storybook рисует историю уже после загрузки страницы: ждём, пока в корне появится компонент, не дольше 10 с
+  function sbReady(cb) {
+    const t0 = Date.now();
+    const check = () => {
+      if (document.querySelector('#storybook-root > *, #storybook-docs > *, #root > *, #docs-root > *') || Date.now() - t0 > 10000) cb();
+      else setTimeout(check, 150);
+    };
+    check();
+  }
+
   // Ждём, пока сайт достроит страницу своими скриптами.
-  const go = () => setTimeout(PREVIEW ? startPreview : start, CFG.delay ?? 400);
+  const go = () => (SB ? sbReady : cb => cb())(() => setTimeout(PREVIEW ? startPreview : start, CFG.delay ?? 400));
   if (document.readyState === 'complete') go();
   else window.addEventListener('load', go, { once: true });
 })();
